@@ -1,0 +1,11 @@
+[capsule]
+name        = "rng"
+version     = "0.1.0"
+description = "A seeded, portable PRNG (zero capabilities): 32-bit LCG with rejection sampling, ints, floats, chance, choice, shuffle, weighted picks and forks, with the state threaded through a plain map."
+entry       = "src/rng.crush"
+language    = "crush"
+category    = "library"
+
+[capabilities]
+required = []
+optional = []

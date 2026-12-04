@@ -1,0 +1,192 @@
+// rng — a seeded, portable pseudo-random number generator.
+//
+// Crush has math.random and math.seed, but the sequence is whatever the host
+// happens to implement. A game or a simulation wants the same stream on every
+// host, from a seed it can print. This is that generator: a 32-bit linear
+// congruential generator, Numerical Recipes' constants, modulus 2^32.
+//
+//   state = (state * 1664525 + 1013904223) mod 2^32
+//
+// Every product stays below 2^53, so Crush's checked integer arithmetic never
+// trips. The period is 2^32. The low bits of an LCG are weak, so range
+// reduction always uses the *high* sixteen bits (state / 65536) and rejection
+// sampling, never a plain modulo of the raw value.
+//
+// It is for games and simulations. It is not a cryptographic generator and
+// must not be used for keys, tokens, passwords or anything security-related.
+//
+// The state is a plain map, {"state": <0..2^32-1>}, and every function returns
+// it alongside its value:
+//
+//   let r = stream(42)
+//   let roll = int(r, 1, 6)      // {"r": {...}, "value": 1..6}
+//   let r2 = roll.r
+//
+// Crush integer arithmetic is checked and has no bitwise operators, so this is
+// an LCG rather than the xorshift/PCG generator one might reach for; the
+// stream is documented and the Python reference reproduces it exactly.
+
+fn modulus() {
+    return 4294967296
+}
+
+// The largest int() bound that one rejection round can cover.
+fn half() {
+    return 65536
+}
+
+fn step(state) {
+    return (state * 1664525 + 1013904223) % modulus()
+}
+
+fn normalize(seed) {
+    let value = seed % modulus()
+    if value < 0 {
+        value = value + modulus()
+    }
+    return value
+}
+
+// A fresh stream. Any integer is a seed; the same seed always gives the same
+// sequence.
+pub fn stream(seed) {
+    return {"state": normalize(seed)}
+}
+
+// One full 32-bit draw. The value is uniform over 0..2^32-1.
+pub fn next_u32(r) {
+    let state = step(r.state)
+    return {"r": {"state": state}, "value": state}
+}
+
+// A uniform integer in lo..hi, both ends included, with rejection sampling so
+// there is no modulo bias. A range that is empty or a single value (hi <= lo)
+// answers lo and consumes nothing.
+pub fn int(r, lo, hi) {
+    let bound = hi - lo + 1
+    if bound <= 1 {
+        return {"r": r, "value": lo}
+    }
+    if bound <= half() {
+        // The top sixteen bits of the state are the good ones; reject the tail
+        // that would wrap unevenly.
+        let limit = half() - (half() % bound)
+        let state = r.state
+        let pick = 0
+        let rolling = true
+        while rolling {
+            state = step(state)
+            let top = state / half()
+            if top < limit {
+                pick = top % bound
+                rolling = false
+            }
+        }
+        return {"r": {"state": state}, "value": lo + pick}
+    }
+    // A range wider than 16 bits needs the whole draw; the same rejection, on
+    // the full 2^32 space.
+    let limit = modulus() - (modulus() % bound)
+    let state = r.state
+    let pick = 0
+    let rolling = true
+    while rolling {
+        state = step(state)
+        if state < limit {
+            pick = state % bound
+            rolling = false
+        }
+    }
+    return {"r": {"state": state}, "value": lo + pick}
+}
+
+// A float in [0, 1): the top sixteen bits of one draw, as a real division.
+pub fn float(r) {
+    let draw = next_u32(r)
+    let top = conv.to_float(draw.value / half())
+    return {"r": draw.r, "value": top / conv.to_float(half())}
+}
+
+// True with probability p (0..1).
+pub fn chance(r, p) {
+    let draw = float(r)
+    return {"r": draw.r, "value": draw.value < p}
+}
+
+// One element of a list, uniformly. An empty list answers null.
+pub fn choice(r, list) {
+    if len(list) == 0 {
+        return {"r": r, "value": null}
+    }
+    let draw = int(r, 0, len(list) - 1)
+    return {"r": draw.r, "value": list[draw.value]}
+}
+
+// Fisher-Yates: a new list, the input untouched.
+pub fn shuffle(r, list) {
+    let items = []
+    for i in 0..len(list) {
+        items.push(list[i])
+    }
+    let state = r
+    let i = len(items) - 1
+    while i > 0 {
+        let draw = int(state, 0, i)
+        state = draw.r
+        let held = items[i]
+        items[i] = items[draw.value]
+        items[draw.value] = held
+        i = i - 1
+    }
+    return {"r": state, "items": items}
+}
+
+// One item, picked in proportion to its weight (positive integers). Weights
+// and items must be the same length; a zero total answers null.
+pub fn weighted(r, items, weights) {
+    let total = 0
+    for i in 0..len(weights) {
+        if weights[i] > 0 {
+            total = total + weights[i]
+        }
+    }
+    if total <= 0 or len(items) == 0 {
+        return {"r": r, "value": null}
+    }
+    let draw = int(r, 0, total - 1)
+    let target = draw.value
+    let seen = 0
+    let picked = items[0]
+    let found = false
+    for i in 0..len(items) {
+        if not found {
+            let weight = 0
+            if i < len(weights) {
+                weight = weights[i]
+            }
+            if weight > 0 {
+                if target < seen + weight {
+                    picked = items[i]
+                    found = true
+                }
+                seen = seen + weight
+            }
+        }
+    }
+    return {"r": draw.r, "value": picked}
+}
+
+// An independent stream: the parent advances once, and the child's state is
+// that draw scrambled by a different multiplier (69069, Marsaglia's), so the
+// two streams do not walk the same orbit. Forking from one seed is
+// reproducible, and two forks never share a state.
+pub fn fork(r) {
+    let first = next_u32(r)
+    let child = (first.value * 69069 + 1) % modulus()
+    return {"r": first.r, "fork": {"state": child}}
+}
+
+// A stream as a string, for logs and test fixtures.
+pub fn show(r) {
+    return "rng(" + conv.to_str(r.state) + ")"
+}

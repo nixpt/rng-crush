@@ -1,0 +1,4 @@
+target/
+tests/target/
+*.casm
+*.cvm1

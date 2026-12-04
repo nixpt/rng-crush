@@ -1,0 +1,340 @@
+import rng { stream, next_u32, int, float, chance, choice, shuffle, weighted, fork, show }
+import data.parity_cases as parity
+import crush_test { suite_new, suite_test, suite_run, assert_eq, assert_true, assert_false, assert_contains, assert_approx }
+
+// --- helpers ---------------------------------------------------------------
+
+fn draws(seed, count) {
+    let r = stream(seed)
+    let out = []
+    for i in 0..count {
+        let got = next_u32(r)
+        r = got.r
+        out.push(got.value)
+    }
+    return out
+}
+
+fn dice(seed, count) {
+    let r = stream(seed)
+    let out = []
+    for i in 0..count {
+        let got = int(r, 1, 6)
+        r = got.r
+        out.push(got.value)
+    }
+    return out
+}
+
+fn chi_square(counts, expected) {
+    let total = 0.0
+    for i in 0..len(counts) {
+        let diff = conv.to_float(counts[i] - expected)
+        total = total + (diff * diff) / conv.to_float(expected)
+    }
+    return total
+}
+
+// df = 9, p = 0.001: 27.88. Generous, so a good generator never flakes.
+fn chi_limit() {
+    return 27.88
+}
+
+fn register_parity(s) {
+    suite_test(s, "the stream matches the Python reference", || {
+        let rows = parity.cases()
+        assert_eq(len(rows), parity.count(), "row count")
+        assert_true(len(rows) >= 6, "several seeds")
+        let bad = []
+        for i in 0..len(rows) {
+            let row = rows[i]
+            let expected = row.draws
+            let got = draws(row.seed, 5)
+            if conv.to_str(got) != conv.to_str(expected) {
+                bad.push("seed " + conv.to_str(row.seed) + ": draws " + conv.to_str(got))
+            }
+            let last = draws(row.seed, 5)
+            let r = stream(row.seed)
+            let after = 0
+            for k in 0..5 {
+                let step = next_u32(r)
+                r = step.r
+                after = step.r.state
+            }
+            if after != row.after {
+                bad.push("seed " + conv.to_str(row.seed) + ": state after five draws")
+            }
+        }
+        assert_eq(bad, [], "sequences where Crush and Python disagree")
+    })
+
+    suite_test(s, "every derived value matches the Python reference", || {
+        let rows = parity.cases()
+        let bad = []
+        for i in 0..len(rows) {
+            let row = rows[i]
+            let rs = row.seed
+
+            let r1 = stream(rs)
+            let got_dice = []
+            for k in 0..6 {
+                let got = int(r1, 1, 6)
+                r1 = got.r
+                got_dice.push(got.value)
+            }
+            if conv.to_str(got_dice) != conv.to_str(row.dice) {
+                bad.push("seed " + conv.to_str(rs) + ": dice")
+            }
+
+            let r2 = stream(rs)
+            let got_digits = []
+            for k in 0..6 {
+                let got = int(r2, 0, 9)
+                r2 = got.r
+                got_digits.push(got.value)
+            }
+            if conv.to_str(got_digits) != conv.to_str(row.digits) {
+                bad.push("seed " + conv.to_str(rs) + ": digits")
+            }
+
+            let r3 = stream(rs)
+            let got_chance = []
+            for k in 0..6 {
+                let got = chance(r3, 0.5)
+                r3 = got.r
+                got_chance.push(got.value)
+            }
+            if conv.to_str(got_chance) != conv.to_str(row.chance) {
+                bad.push("seed " + conv.to_str(rs) + ": chance")
+            }
+
+            let r4 = stream(rs)
+            let got_choices = []
+            for k in 0..3 {
+                let got = choice(r4, ["n", "e", "s", "w"])
+                r4 = got.r
+                got_choices.push(got.value)
+            }
+            if conv.to_str(got_choices) != conv.to_str(row.choices) {
+                bad.push("seed " + conv.to_str(rs) + ": choice")
+            }
+
+            let r5 = stream(rs)
+            let got_picks = []
+            for k in 0..6 {
+                let got = weighted(r5, ["a", "b", "c"], [1, 3, 6])
+                r5 = got.r
+                got_picks.push(got.value)
+            }
+            if conv.to_str(got_picks) != conv.to_str(row.weighted) {
+                bad.push("seed " + conv.to_str(rs) + ": weighted")
+            }
+
+            let r6 = stream(rs)
+            let got_floats = []
+            for k in 0..3 {
+                let got = float(r6)
+                r6 = got.r
+                got_floats.push(conv.to_int(math.floor(got.value * 1000.0)))
+            }
+            if conv.to_str(got_floats) != conv.to_str(row.floats_milli) {
+                bad.push("seed " + conv.to_str(rs) + ": float")
+            }
+
+            let shuffled = shuffle(stream(rs), [1, 2, 3, 4, 5, 6, 7, 8])
+            if conv.to_str(shuffled.items) != conv.to_str(row.shuffle) {
+                bad.push("seed " + conv.to_str(rs) + ": shuffle")
+            }
+
+            let wide = int(stream(rs), 0, 1000000000)
+            if wide.value != row.wide {
+                bad.push("seed " + conv.to_str(rs) + ": a range wider than 16 bits")
+            }
+
+            let forked = fork(stream(rs))
+            if forked.fork.state != row.fork {
+                bad.push("seed " + conv.to_str(rs) + ": fork state")
+            }
+            let from_fork = next_u32(forked.fork)
+            if from_fork.value != row.fork_draw {
+                bad.push("seed " + conv.to_str(rs) + ": first fork draw")
+            }
+        }
+        assert_eq(bad, [], "values where Crush and Python disagree")
+    })
+}
+
+fn register_invariants(s) {
+    suite_test(s, "a seed is a stream", || {
+        assert_eq(draws(42, 4), draws(42, 4), "same seed, same stream")
+        assert_true(conv.to_str(draws(42, 4)) != conv.to_str(draws(43, 4)), "a different seed moves")
+        assert_eq(draws(0, 1), draws(4294967296, 1), "seeds wrap at 2^32")
+        assert_eq(draws(0 - 1, 1), draws(4294967295, 1), "negative seeds wrap too")
+        assert_eq(show(stream(42)), "rng(42)", "a stream prints its state")
+    })
+
+    suite_test(s, "draws are in range", || {
+        let r = stream(9)
+        let bad = []
+        for i in 0..200 {
+            let got = int(r, 1, 6)
+            r = got.r
+            if got.value < 1 or got.value > 6 {
+                bad.push(got.value)
+            }
+        }
+        assert_eq(bad, [], "dice outside 1..6")
+        let u = stream(9)
+        for i in 0..50 {
+            let got = next_u32(u)
+            u = got.r
+            if got.value < 0 or got.value >= 4294967296 {
+                assert_true(false, "a draw outside 0..2^32-1")
+            }
+        }
+        let f = stream(9)
+        for i in 0..50 {
+            let got = float(f)
+            f = got.r
+            if got.value < 0.0 or got.value >= 1.0 {
+                assert_true(false, "a float outside [0, 1)")
+            }
+        }
+        let c = stream(3)
+        let heads = 0
+        for i in 0..100 {
+            let got = chance(c, 0.5)
+            c = got.r
+            if got.value {
+                heads = heads + 1
+            }
+        }
+        assert_true(heads > 20 and heads < 80, "a coin lands both ways")
+    })
+
+    suite_test(s, "degenerate ranges consume nothing", || {
+        let r = stream(5)
+        let same = int(r, 5, 5)
+        assert_eq(same.value, 5, "one value")
+        assert_eq(same.r.state, r.state, "and no state used")
+        let backwards = int(r, 10, 3)
+        assert_eq(backwards.value, 10, "a backwards range answers lo")
+        assert_eq(backwards.r.state, r.state, "and draws nothing")
+        let none = choice(r, [])
+        assert_eq(conv.type_of(none.value), "null", "no choice from nothing")
+        assert_eq(none.r.state, r.state, "and no state used")
+    })
+
+    suite_test(s, "shuffle is a permutation that leaves the input alone", || {
+        let items = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+        let before = conv.to_str(items)
+        let first = shuffle(stream(2), items)
+        let second = shuffle(stream(2), items)
+        assert_eq(conv.to_str(first.items), conv.to_str(second.items), "deterministic")
+        assert_eq(conv.to_str(items), before, "the input is untouched")
+        assert_eq(len(first.items), 13, "same length")
+        assert_eq(len(collections.unique(first.items)), 13, "every item once")
+        let empty = shuffle(stream(2), [])
+        assert_eq(empty.items, [], "an empty list stays empty")
+        let one = shuffle(stream(2), ["only"])
+        assert_eq(one.items, ["only"], "a single item cannot move")
+    })
+
+    suite_test(s, "choice stays inside the list", || {
+        let r = stream(4)
+        let list = ["a", "b", "c"]
+        let bad = []
+        for i in 0..60 {
+            let got = choice(r, list)
+            r = got.r
+            if not collections.includes(list, got.value) {
+                bad.push(got.value)
+            }
+        }
+        assert_eq(bad, [], "picks that were not in the list")
+    })
+
+    suite_test(s, "fork makes independent streams", || {
+        let parent = stream(7)
+        let split = fork(parent)
+        assert_true(split.fork.state != parent.state, "the fork is its own state")
+        assert_true(split.r.state != split.fork.state, "and the parent moves on")
+        let left = next_u32(split.fork)
+        let right = next_u32(split.r)
+        assert_true(left.value != right.value, "the two streams differ")
+        let again = fork(stream(7))
+        assert_eq(again.fork.state, split.fork.state, "forks are reproducible")
+        assert_eq(again.r.state, split.r.state, "as is the parent's new state")
+    })
+}
+
+fn register_distribution(s) {
+    // The statistical checks are the suite's stress test: 1,200 int draws and
+    // 300 shuffles. The threshold is df = 9 at p = 0.001 (27.88), used for
+    // every bucket count here, so a sound generator practically never fails.
+    suite_test(s, "(stress) int is uniform over ten buckets", || {
+        let r = stream(11)
+        let counts = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        let n = 1200
+        for i in 0..n {
+            let got = int(r, 0, 9)
+            r = got.r
+            counts[got.value] = counts[got.value] + 1
+        }
+        let expected = n / 10
+        let statistic = chi_square(counts, expected)
+        assert_true(statistic < chi_limit(), "chi-square " + conv.to_str(statistic) + " over ten buckets")
+        assert_true(len(collections.unique(counts)) > 1, "not every draw landed in one bucket")
+    })
+
+    suite_test(s, "(stress) shuffle positions are uniform", || {
+        let n = 300
+        let width = 6
+        let counts = [0, 0, 0, 0, 0, 0]
+        let r = stream(13)
+        for i in 0..n {
+            let got = shuffle(r, [1, 2, 3, 4, 5, 6])
+            r = got.r
+            let items = got.items
+            for k in 0..width {
+                if items[k] == 1 {
+                    counts[k] = counts[k] + 1
+                }
+            }
+        }
+        let expected = n / width
+        let statistic = chi_square(counts, expected)
+        assert_true(statistic < chi_limit(), "chi-square " + conv.to_str(statistic) + " over nine positions")
+        let total = 0
+        for k in 0..width {
+            total = total + counts[k]
+        }
+        assert_eq(total, n, "the item lands exactly once per shuffle")
+    })
+
+    suite_test(s, "weights decide how often an item is picked", || {
+        let r = stream(17)
+        let counts = {"a": 0, "b": 0, "c": 0}
+        let n = 900
+        for i in 0..n {
+            let got = weighted(r, ["a", "b", "c"], [1, 3, 6])
+            r = got.r
+            counts[got.value] = counts[got.value] + 1
+        }
+        assert_true(counts.a < counts.b, "a (weight 1) loses to b (weight 3)")
+        assert_true(counts.b < counts.c, "and b loses to c (weight 6)")
+        assert_true(counts.c > 400 and counts.c < 660, "c takes about 60%: " + conv.to_str(counts.c))
+        let skip = weighted(stream(1), ["x", "y"], [0, 5])
+        assert_eq(skip.value, "y", "zero weight is never picked")
+        let none = weighted(stream(1), ["x"], [0])
+        assert_eq(conv.type_of(none.value), "null", "no weight, no pick")
+    })
+}
+
+fn main() {
+    let s = suite_new("src/rng.crush", "tests/test_rng.crush")
+    register_parity(s)
+    register_invariants(s)
+    register_distribution(s)
+    suite_run(s, "text", "")
+}
